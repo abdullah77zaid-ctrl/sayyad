@@ -595,12 +595,17 @@ show(location.hash.slice(1)||'Main');if('serviceWorker' in navigator && /^https?
     if (!sec) return;
     const h1 = sec.querySelector('h1');
     if (h1) {
-      const locText = state.loc ? locLabel(en) : (en ? 'Locating you...' : 'جاري تحديد مكانك...');
-      h1.innerHTML = (en ? "You're now in<br>" : 'إنت دلوقتي في<br>') + escapeHtml(locText);
+      const waiting = !state.loc && state.status === 'loading';
+      const locText = state.loc ? locLabel(en) : (waiting ? (en ? 'Locating you...' : 'جاري تحديد مكانك...') : (en ? 'Pick your coast' : 'اختار الساحل'));
+      h1.innerHTML = state.loc
+        ? ((en ? "You're now in<br>" : 'إنت دلوقتي في<br>') + escapeHtml(locText))
+        : escapeHtml(locText);
       const sub = h1.nextElementSibling;
       if (sub) {
         if (!state.loc) {
-          sub.textContent = en ? 'Allow GPS or pick on map' : 'اسمح بالـ GPS أو اختار من الخريطة';
+          sub.textContent = waiting
+            ? (en ? 'Waiting for GPS...' : 'بنحاول نحدد مكانك بالـ GPS...')
+            : (en ? 'Tap "No, pick on map" below' : 'دوس «لأ، أختار من الخريطة» تحت');
         } else if (state.loc.source === 'gps') {
           sub.textContent = en ? 'Located by GPS · Open-Meteo' : 'اتحدد بالـ GPS · Open-Meteo';
         } else {
@@ -1302,6 +1307,547 @@ show(location.hash.slice(1)||'Main');if('serviceWorker' in navigator && /^https?
     selectSpotById: id => { const s = PRESET_SPOTS.find(x => x.id === id); if (s) selectSpot(s); },
     renderAll
   };
+})();
+
+</script>
+<script>
+/* Sayyad Interactive Fixes: makes all client-side screens work smoothly while preserving exact design.
+ * Covers: s-Alerts toggles, s-Spot selector (+ dynamic s-Gear/s-Decision gear), s-Log CRUD,
+ * s-Map save/list/back, s-Trip countdown/edit/back, s-SOS tel: & GPS SMS (UAE + Egypt), s-Community local note.
+ */
+(function () {
+  'use strict';
+
+  const K = {
+    ALERTS: 'sayyad_alerts_v1',
+    SPOT: 'sayyad_spot_type_v1',
+    LOG: 'sayyad_catches_v1',
+    SPOTS: 'sayyad_saved_spots_v1',
+    TRIP: 'sayyad_trip_v1'
+  };
+
+  const SPOT_GEAR = {
+    shore: {
+      ar: { title: 'عدة الشط الرملي', rod: '٤:٤٫٥ متر', line: '٠٫٣٠ مم', sinker: '١٠٠:١٥٠ جم', bait: 'جمبري', fish: 'قاروص وبوري' },
+      en: { title: 'Sandy shore gear', rod: '4–4.5 m', line: '0.30 mm', sinker: '100–150 g', bait: 'Shrimp', fish: 'Sea bass, mullet' }
+    },
+    pier: {
+      ar: { title: 'عدة السور والرصيف', rod: '٢٫٧:٣٫٦ متر', line: '٠٫٣٥ مم', sinker: '٦٠:١٠٠ جم', bait: 'سردين أو دود', fish: 'دنيس وشعور' },
+      en: { title: 'Pier & wall gear', rod: '2.7–3.6 m', line: '0.35 mm', sinker: '60–100 g', bait: 'Sardine or worms', fish: 'Bream, snapper' }
+    },
+    boat: {
+      ar: { title: 'عدة المركب', rod: '١٫٨:٢٫٤ متر', line: '٠٫٤٥ مم', sinker: '١٥٠:٣٠٠ جم', bait: 'سبيط أو سردين', fish: 'وقار ومياس' },
+      en: { title: 'Boat gear', rod: '1.8–2.4 m', line: '0.45 mm', sinker: '150–300 g', bait: 'Squid or sardine', fish: 'Grouper, bluefish' }
+    }
+  };
+
+  function isEN() { return typeof cur === 'string' && cur.endsWith('EN'); }
+  function arNum(s) { return String(s).replace(/\d/g, d => '٠١٢٣٤٥٦٧٨٩'[d]).replace(/\./g, '٫'); }
+  function loadJSON(k, fallback) {
+    try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : fallback; } catch (e) { return fallback; }
+  }
+  function saveJSON(k, v) {
+    try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {}
+  }
+  function esc(s) {
+    return String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  }
+  function toast(msg) {
+    let t = document.getElementById('sy-toast');
+    if (!t) {
+      t = document.createElement('div');
+      t.id = 'sy-toast';
+      t.style.cssText = 'position:fixed;left:50%;bottom:84px;transform:translateX(-50%);z-index:300;max-width:340px;padding:10px 16px;border-radius:999px;background:rgba(4,24,42,.95);border:1px solid rgba(255,255,255,.3);color:#fff;font:500 13px Alexandria,sans-serif;text-align:center;box-shadow:0 8px 28px rgba(0,0,0,.45);transition:opacity .25s';
+      document.body.appendChild(t);
+    }
+    t.textContent = msg;
+    t.style.opacity = '1';
+    clearTimeout(t._tm);
+    t._tm = setTimeout(() => { t.style.opacity = '0'; }, 2600);
+  }
+  function openModal(innerHtml, onClick) {
+    let m = document.getElementById('sy-modal');
+    if (!m) {
+      m = document.createElement('div');
+      m.id = 'sy-modal';
+      m.style.cssText = 'position:fixed;inset:0;z-index:250;display:none;align-items:center;justify-content:center;background:rgba(2,14,26,.76);backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);padding:16px;box-sizing:border-box;font-family:Alexandria,sans-serif';
+      document.body.appendChild(m);
+    }
+    m.innerHTML = innerHtml;
+    m.style.display = 'flex';
+    m.onclick = ev => {
+      if (ev.target === m || ev.target.closest('[data-x]')) { closeModal(); return; }
+      if (onClick) onClick(ev, m);
+    };
+  }
+  function closeModal() {
+    const m = document.getElementById('sy-modal');
+    if (m) m.style.display = 'none';
+  }
+  function getLoc() {
+    return window.SayyadLive && window.SayyadLive.getState ? window.SayyadLive.getState().loc : null;
+  }
+  function isLikelyUAE() {
+    const l = getLoc();
+    if (l && typeof l.lat === 'number' && typeof l.lon === 'number') {
+      return l.lat >= 22 && l.lat <= 26.5 && l.lon >= 51 && l.lon <= 56.8;
+    }
+    return true; // default hint for user's current region
+  }
+
+  /* ---------- 1. Back buttons for s-Map & s-Trip (were missing) ---------- */
+  function addBackLink(secId, href, label) {
+    const sec = document.getElementById(secId);
+    if (!sec || sec.querySelector('a[href="' + href + '"]')) return;
+    const root = sec.firstElementChild;
+    const a = document.createElement('a');
+    a.href = href;
+    a.textContent = label;
+    a.style.cssText = 'position:relative;display:block;text-align:center;padding:10px 14px;border-radius:999px;border:1px solid rgba(255,255,255,.28);background:rgba(255,255,255,.08);color:#fff;text-decoration:none;font:600 14px Alexandria,sans-serif';
+    root.appendChild(a);
+  }
+  addBackLink('s-Map', '#More', 'رجوع للقائمة');
+  addBackLink('s-MapEN', '#MoreEN', 'Back to menu');
+  addBackLink('s-Trip', '#More', 'رجوع للقائمة');
+  addBackLink('s-TripEN', '#MoreEN', 'Back to menu');
+
+  /* ---------- 2. s-Alerts toggles ---------- */
+  const defaultAlerts = [true, true, true, false, true];
+  let alertState = loadJSON(K.ALERTS, defaultAlerts.slice());
+  function renderAlerts() {
+    ['s-Alerts', 's-AlertsEN'].forEach(sid => {
+      const sec = document.getElementById(sid);
+      if (!sec) return;
+      const pills = Array.from(sec.querySelectorAll('span')).filter(sp => sp.style.width === '46px' && sp.style.height === '26px');
+      pills.forEach((p, idx) => {
+        const on = !!alertState[idx];
+        p.style.background = on ? '#2BC4B0' : 'rgba(255,255,255,.22)';
+        p.style.cursor = 'pointer';
+        p.style.transition = 'background .2s';
+        p.setAttribute('role', 'switch');
+        p.setAttribute('aria-checked', String(on));
+        const knob = p.firstElementChild;
+        if (knob) {
+          knob.style.transition = 'all .2s';
+          knob.style.insetInlineEnd = on ? '3px' : '23px';
+        }
+        p.onclick = () => {
+          alertState[idx] = !alertState[idx];
+          saveJSON(K.ALERTS, alertState);
+          renderAlerts();
+          toast(isEN() ? (alertState[idx] ? 'Alert saved ON' : 'Alert saved OFF') : (alertState[idx] ? 'تم تفعيل التنبيه' : 'تم إيقاف التنبيه'));
+        };
+      });
+      // Add honest note once
+      if (!sec.querySelector('[data-alert-note]')) {
+        const en = sid.endsWith('EN');
+        const note = document.createElement('div');
+        note.setAttribute('data-alert-note', '1');
+        note.style.cssText = 'position:relative;text-align:center;color:#D9EEF2;font-size:11px;opacity:.85';
+        note.textContent = en ? 'Saved on this phone (push notifications need a server)' : 'التفضيلات بتتحفظ على موبايلك (الإشعارات في الخلفية محتاجة سيرفر)';
+        const nav = sec.querySelector('nav');
+        if (nav) nav.parentElement.insertBefore(note, nav);
+      }
+    });
+  }
+
+  /* ---------- 3. s-Spot selector + dynamic s-Gear & s-Decision ---------- */
+  let spotType = loadJSON(K.SPOT, 'shore');
+  function applySpotGear() {
+    const info = SPOT_GEAR[spotType] || SPOT_GEAR.shore;
+    ['', 'EN'].forEach(suf => {
+      const en = suf === 'EN';
+      const data = en ? info.en : info.ar;
+      // s-Gear
+      const gSec = document.getElementById('s-Gear' + suf);
+      if (gSec) {
+        const h1 = gSec.querySelector('h1');
+        if (h1) h1.textContent = data.title;
+        if (h1 && h1.nextElementSibling) {
+          h1.nextElementSibling.textContent = en ? 'Updated from your spot choice' : 'مضبوطة حسب اختيار مكانك';
+        }
+        setLabelVal(gSec, en ? ['Rod'] : ['البوصة'], data.rod);
+        setLabelVal(gSec, en ? ['Line'] : ['الشعر'], data.line);
+        setLabelVal(gSec, en ? ['Sinker'] : ['التقالة'], data.sinker);
+        setLabelVal(gSec, en ? ['Bait'] : ['الطعم'], data.bait);
+        setLabelVal(gSec, en ? ['Fish', 'Target'] : ['السمك', 'هتلاقي'], data.fish);
+      }
+      // s-Decision gear tiles
+      const dSec = document.getElementById('s-Decision' + suf);
+      if (dSec) {
+        setLabelVal(dSec, en ? ['You may catch'] : ['هتلاقي'], data.fish);
+        setLabelVal(dSec, en ? ['Bait'] : ['الطعم'], data.bait);
+        setLabelVal(dSec, en ? ['Rod'] : ['البوصة'], data.rod);
+        setLabelVal(dSec, en ? ['Line'] : ['الشعر'], data.line);
+        setLabelVal(dSec, en ? ['Sinker'] : ['التقالة'], data.sinker);
+      }
+    });
+  }
+  function setLabelVal(sec, labels, val) {
+    sec.querySelectorAll('div').forEach(el => {
+      if (el.children.length === 0 && labels.indexOf(el.textContent.trim()) >= 0 && el.nextElementSibling) {
+        el.nextElementSibling.textContent = val;
+      }
+    });
+  }
+  function initSpotButtons() {
+    ['s-Spot', 's-SpotEN'].forEach(sid => {
+      const sec = document.getElementById(sid);
+      if (!sec) return;
+      const en = sid.endsWith('EN');
+      const items = [
+        { el: sec.querySelector('a[href^="#Gear"]'), type: 'shore' },
+        { el: sec.querySelectorAll('button')[0], type: 'pier' },
+        { el: sec.querySelectorAll('button')[1], type: 'boat' }
+      ];
+      items.forEach(it => {
+        if (!it.el) return;
+        it.el.style.cursor = 'pointer';
+        it.el.style.borderColor = it.type === spotType ? '#2BC4B0' : 'rgba(255,255,255,.28)';
+        it.el.onclick = ev => {
+          ev.preventDefault();
+          spotType = it.type;
+          saveJSON(K.SPOT, spotType);
+          applySpotGear();
+          initSpotButtons();
+          toast(en ? 'Spot saved' : 'تم حفظ نوع المكان');
+          if (typeof go === 'function') go(en ? 'GearEN' : 'Gear');
+        };
+      });
+    });
+  }
+
+  /* ---------- 4. s-Log (دفتر صيدي) real CRUD ---------- */
+  const defaultLog = [
+    { id: 1, fish: 'قاروص', fishEN: 'Sea bass', kg: 1.2, spot: 'المنتزه', bait: 'جمبري', baitEN: 'Shrimp', time: '٦:١٠ ص' },
+    { id: 2, fish: 'دنيس', fishEN: 'Bream', kg: 0.6, spot: 'العجمي', bait: 'دود', baitEN: 'Worms', time: '٥:٤٥ م' },
+    { id: 3, fish: 'بوري', fishEN: 'Mullet', kg: 0.8, spot: 'المكس', bait: 'عجينة', baitEN: 'Dough', time: '٧:٠٠ ص' }
+  ];
+  let catches = loadJSON(K.LOG, defaultLog.slice());
+  function renderLog() {
+    ['s-Log', 's-LogEN'].forEach(sid => {
+      const sec = document.getElementById(sid);
+      if (!sec) return;
+      const en = sid.endsWith('EN');
+      const h1 = sec.querySelector('h1');
+      if (h1 && h1.nextElementSibling) {
+        h1.nextElementSibling.textContent = en ? 'Saved on this phone' : 'سجل صيداتك محفوظ على موبايلك';
+      }
+      // Stats row
+      const count = catches.length;
+      const maxKg = count ? Math.max.apply(null, catches.map(c => Number(c.kg) || 0)) : 0;
+      const spotsCount = new Set(catches.map(c => c.spot)).size;
+      const baitFreq = {};
+      catches.forEach(c => { const b = en ? (c.baitEN || c.bait) : c.bait; baitFreq[b] = (baitFreq[b] || 0) + 1; });
+      const topBait = Object.keys(baitFreq).sort((a, b) => baitFreq[b] - baitFreq[a])[0] || '--';
+
+      setLabelVal(sec, en ? ['Catches'] : ['صيدات'], en ? String(count) : arNum(count));
+      setLabelVal(sec, en ? ['Biggest'] : ['أكبر سمكة'], en ? (maxKg.toFixed(1) + ' kg') : (arNum(maxKg.toFixed(1)) + ' كجم'));
+      setLabelVal(sec, en ? ['Spots'] : ['أماكن'], en ? String(spotsCount) : arNum(spotsCount));
+
+      // Best bait line
+      const bestEl = Array.from(sec.querySelectorAll('div')).find(el => el.children.length === 0 && /أحسن طعم|Best bait/.test(el.textContent));
+      if (bestEl) bestEl.textContent = en ? ('Best bait for you: ' + topBait) : ('أحسن طعم معاك: ' + topBait);
+
+      // Replace old catch cards with dynamic container
+      let listBox = sec.querySelector('[data-log-list]');
+      if (!listBox) {
+        const oldCards = Array.from(sec.firstElementChild.children).filter(el => el.tagName === 'DIV' && /كجم|kg/.test(el.textContent) && el.querySelector('svg'));
+        listBox = document.createElement('div');
+        listBox.setAttribute('data-log-list', '1');
+        listBox.style.cssText = 'position:relative;display:flex;flex-direction:column;gap:8px;max-height:290px;overflow:auto';
+        if (oldCards.length) {
+          oldCards[0].parentElement.insertBefore(listBox, oldCards[0]);
+          oldCards.forEach(c => c.remove());
+        }
+      }
+      listBox.innerHTML = catches.length ? catches.map(c =>
+        '<div style="position:relative;display:flex;align-items:center;justify-content:space-between;gap:8px;background:rgba(255,255,255,.10);border:1px solid rgba(255,255,255,.22);border-radius:20px;padding:10px 12px">' +
+        '<div><div style="font-weight:600;font-size:14px">' + esc(en ? (c.fishEN || c.fish) : c.fish) + ' · ' + esc(en ? (Number(c.kg).toFixed(1) + ' kg') : (arNum(Number(c.kg).toFixed(1)) + ' كجم')) + '</div>' +
+        '<div style="color:#D9EEF2;font-size:12px;font-weight:300">' + esc(c.spot) + ' · ' + esc(c.time) + ' · ' + esc(en ? (c.baitEN || c.bait) : c.bait) + '</div></div>' +
+        '<button type="button" data-del-log="' + c.id + '" style="border:0;background:rgba(255,90,95,.25);color:#fff;width:28px;height:28px;border-radius:99px;font-size:16px;cursor:pointer">×</button></div>'
+      ).join('') : '<div style="text-align:center;color:#D9EEF2;padding:18px;font-size:13px">' + (en ? 'No catches yet. Tap + Log catch.' : 'لسه مفيش صيدات. دوس + سجّل صيدة.') + '</div>';
+      listBox.querySelectorAll('[data-del-log]').forEach(btn => {
+        btn.onclick = () => {
+          const id = Number(btn.getAttribute('data-del-log'));
+          catches = catches.filter(x => x.id !== id);
+          saveJSON(K.LOG, catches);
+          renderLog();
+        };
+      });
+
+      const addBtn = Array.from(sec.querySelectorAll('button')).find(b => /سجّل|Log catch/.test(b.textContent));
+      if (addBtn) {
+        addBtn.onclick = () => openLogModal(en);
+      }
+    });
+  }
+  function openLogModal(en) {
+    const loc = getLoc();
+    const defSpot = loc ? (en ? (loc.nameEn || loc.nameAr) : (loc.nameAr || loc.nameEn)) : (en ? 'Beach' : 'الشط');
+    openModal(
+      '<div dir="' + (en ? 'ltr' : 'rtl') + '" style="width:100%;max-width:340px;border-radius:26px;padding:18px;background:rgba(8,36,60,.96);border:1px solid rgba(255,255,255,.28);color:#fff;display:flex;flex-direction:column;gap:10px">' +
+      '<div style="display:flex;justify-content:space-between;align-items:center"><b style="font-size:17px">' + (en ? 'Log a catch' : 'سجّل صيدة جديدة') + '</b><button data-x="1" style="border:0;background:rgba(255,255,255,.15);color:#fff;width:30px;height:30px;border-radius:99px;font-size:18px">×</button></div>' +
+      '<input id="lf-fish" placeholder="' + (en ? 'Fish type (e.g. Sea bass)' : 'نوع السمك (مثلاً: قاروص)') + '" style="padding:10px 12px;border-radius:14px;border:1px solid rgba(255,255,255,.25);background:rgba(255,255,255,.08);color:#fff;font:14px Alexandria,sans-serif">' +
+      '<input id="lf-kg" type="number" step="0.1" min="0.1" placeholder="' + (en ? 'Weight (kg)' : 'الوزن (كجم)') + '" style="padding:10px 12px;border-radius:14px;border:1px solid rgba(255,255,255,.25);background:rgba(255,255,255,.08);color:#fff;font:14px Alexandria,sans-serif">' +
+      '<input id="lf-spot" value="' + esc(defSpot) + '" placeholder="' + (en ? 'Spot' : 'المكان') + '" style="padding:10px 12px;border-radius:14px;border:1px solid rgba(255,255,255,.25);background:rgba(255,255,255,.08);color:#fff;font:14px Alexandria,sans-serif">' +
+      '<input id="lf-bait" placeholder="' + (en ? 'Bait (e.g. Shrimp)' : 'الطعم (مثلاً: جمبري)') + '" style="padding:10px 12px;border-radius:14px;border:1px solid rgba(255,255,255,.25);background:rgba(255,255,255,.08);color:#fff;font:14px Alexandria,sans-serif">' +
+      '<button id="lf-save" style="padding:12px;border:0;border-radius:999px;background:#E86A50;color:#fff;font:600 15px Alexandria,sans-serif;cursor:pointer">' + (en ? 'Save catch' : 'حفظ الصيدة') + '</button></div>',
+      ev => {
+        if (!ev.target.closest('#lf-save')) return;
+        const fish = (document.getElementById('lf-fish').value || '').trim();
+        const kg = parseFloat(document.getElementById('lf-kg').value);
+        const spot = (document.getElementById('lf-spot').value || '').trim() || defSpot;
+        const bait = (document.getElementById('lf-bait').value || '').trim() || (en ? 'Unknown' : 'غير محدد');
+        if (!fish || !isFinite(kg) || kg <= 0) { toast(en ? 'Enter fish type and weight' : 'اكتب نوع السمك والوزن'); return; }
+        const now = new Date();
+        const h = now.getHours(), mn = String(now.getMinutes()).padStart(2, '0');
+        const t = (h % 12 || 12) + ':' + mn + (en ? (h < 12 ? ' AM' : ' PM') : (h < 12 ? ' ص' : ' م'));
+        catches.unshift({ id: Date.now(), fish, fishEN: fish, kg, spot, bait, baitEN: bait, time: en ? t : arNum(t) });
+        saveJSON(K.LOG, catches);
+        closeModal();
+        renderLog();
+        toast(en ? 'Catch saved!' : 'اتحفظت الصيدة!');
+      }
+    );
+  }
+
+  /* ---------- 5. s-Map (خريطتي) real save/delete/open ---------- */
+  let savedSpots = loadJSON(K.SPOTS, []);
+  function renderMap() {
+    ['s-Map', 's-MapEN'].forEach(sid => {
+      const sec = document.getElementById(sid);
+      if (!sec) return;
+      const en = sid.endsWith('EN');
+      const countEl = Array.from(sec.querySelectorAll('div')).find(el => el.children.length === 0 && /أماكن محفوظة|saved spots/.test(el.textContent));
+      if (countEl) countEl.textContent = en ? (savedSpots.length + ' saved spots') : (arNum(savedSpots.length) + ' أماكن محفوظة');
+
+      let listEl = sec.querySelector('[data-map-list]');
+      if (!listEl) {
+        listEl = document.createElement('div');
+        listEl.setAttribute('data-map-list', '1');
+        listEl.style.cssText = 'position:relative;display:flex;flex-direction:column;gap:6px;max-height:160px;overflow:auto';
+        const btn = sec.querySelector('button');
+        if (btn) btn.parentElement.insertBefore(listEl, btn);
+      }
+      listEl.innerHTML = savedSpots.length ? savedSpots.map(sp =>
+        '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 11px;border-radius:16px;background:rgba(255,255,255,.10);border:1px solid rgba(255,255,255,.22);font-size:12px">' +
+        '<a href="https://maps.google.com/?q=' + sp.lat + ',' + sp.lon + '" target="_blank" rel="noopener" style="color:#fff;text-decoration:none;font-weight:600">📍 ' + esc(sp.name) + ' <span style="opacity:.75;font-weight:300">(' + sp.lat.toFixed(3) + ', ' + sp.lon.toFixed(3) + ')</span></a>' +
+        '<button type="button" data-del-sp="' + sp.id + '" style="border:0;background:rgba(255,90,95,.25);color:#fff;width:24px;height:24px;border-radius:99px;cursor:pointer">×</button></div>'
+      ).join('') : '<div style="text-align:center;color:#D9EEF2;font-size:12px;opacity:.8">' + (en ? 'No saved spots yet. Tap below to save.' : 'لسه مفيش أماكن محفوظة. دوس تحت عشان تحفظ مكانك.') + '</div>';
+      listEl.querySelectorAll('[data-del-sp]').forEach(btn => {
+        btn.onclick = () => {
+          const id = Number(btn.getAttribute('data-del-sp'));
+          savedSpots = savedSpots.filter(x => x.id !== id);
+          saveJSON(K.SPOTS, savedSpots);
+          renderMap();
+        };
+      });
+
+      const saveBtn = Array.from(sec.querySelectorAll('button')).find(b => /احفظ|Save my/.test(b.textContent));
+      if (saveBtn) {
+        saveBtn.onclick = () => {
+          const l = getLoc();
+          const save = (lat, lon, name) => {
+            savedSpots.unshift({ id: Date.now(), lat, lon, name });
+            saveJSON(K.SPOTS, savedSpots);
+            renderMap();
+            toast(en ? 'Location saved!' : 'تم حفظ مكانك!');
+          };
+          if (l && typeof l.lat === 'number') {
+            save(l.lat, l.lon, en ? (l.nameEn || l.nameAr) : (l.nameAr || l.nameEn));
+          } else if (navigator.geolocation) {
+            navigator.geolocation.getCurrentPosition(
+              pos => save(pos.coords.latitude, pos.coords.longitude, en ? 'GPS spot' : 'مكان GPS'),
+              () => toast(en ? 'Enable GPS first' : 'اسمح بالـ GPS الأول')
+            );
+          } else {
+            toast(en ? 'GPS not available' : 'الـ GPS غير متاح');
+          }
+        };
+      }
+    });
+  }
+
+  /* ---------- 6. s-Trip (أنا طالع البحر) real start/countdown/SMS ---------- */
+  let trip = loadJSON(K.TRIP, { dest: '', retTime: '13:00', contactName: '', contactPhone: '', active: false, startedAt: null });
+  function renderTrip() {
+    ['s-Trip', 's-TripEN'].forEach(sid => {
+      const sec = document.getElementById(sid);
+      if (!sec) return;
+      const en = sid.endsWith('EN');
+      const loc = getLoc();
+      const destVal = trip.dest || (loc ? (en ? (loc.nameEn || loc.nameAr) : (loc.nameAr || loc.nameEn)) : (en ? 'Pick location' : 'اختار المكان'));
+      setLabelVal(sec, en ? ['Where to', 'Destination'] : ['رايح فين'], destVal);
+      setLabelVal(sec, en ? ['Return time', 'Back by'] : ['هترجع إمتى'], trip.retTime || '13:00');
+      setLabelVal(sec, en ? ['Who to notify', 'Emergency contact'] : ['مين يتبلّغ'], trip.contactPhone ? (trip.contactName + ' · ' + trip.contactPhone) : (en ? 'Tap button below to set' : 'دوس تحت لإضافة الرقم'));
+
+      // Live warning box sync
+      const warnTitle = Array.from(sec.querySelectorAll('div')).find(el => el.children.length === 0 && /⚠/.test(el.textContent));
+      const r = window.SayyadLive && window.SayyadLive.getState ? window.SayyadLive.getState().lastResult : null;
+      if (warnTitle && warnTitle.nextElementSibling && r) {
+        if (r.verdict === 'danger') {
+          warnTitle.textContent = en ? '⚠ Danger now' : '⚠ خطر دلوقتي';
+          warnTitle.nextElementSibling.textContent = (en ? r.reasonsEN : r.reasonsAR).join(' · ');
+        } else if (r.verdict === 'unknown') {
+          warnTitle.textContent = en ? '⚠ No fresh sea data' : '⚠ مفيش بيانات حديثة';
+          warnTitle.nextElementSibling.textContent = (en ? r.reasonsEN : r.reasonsAR)[0] || '';
+        } else if (r.windSpike) {
+          warnTitle.textContent = en ? '⚠ Wind warning' : '⚠ تنبيه ريح';
+          warnTitle.nextElementSibling.textContent = en ? ('Wind rises at ' + r.windSpike.time.slice(11, 16) + ' (' + Math.round(r.windSpike.wind) + ' km/h)') : ('الريح هتعلى الساعة ' + arNum(r.windSpike.time.slice(11, 16)) + ' (' + arNum(Math.round(r.windSpike.wind)) + ' كم)');
+        } else {
+          warnTitle.textContent = en ? '✓ Sea looks calm' : '✓ البحر هادي حالياً';
+          warnTitle.nextElementSibling.textContent = en ? 'Open-Meteo live check passed' : 'تم التحقق من بيانات Open-Meteo';
+        }
+      }
+
+      const btn = sec.querySelector('button');
+      if (btn) {
+        if (trip.active) {
+          btn.textContent = en ? 'I am back safely (End trip)' : 'رجعت بالسلامة (إنهاء الرحلة)';
+          btn.style.background = '#22A866';
+          btn.onclick = () => {
+            trip.active = false;
+            saveJSON(K.TRIP, trip);
+            renderTrip();
+            toast(en ? 'Trip ended safely!' : 'الحمد لله على السلامة!');
+          };
+        } else {
+          btn.textContent = en ? 'Start trip' : 'ابدأ الرحلة';
+          btn.style.background = '#E86A50';
+          btn.onclick = () => openTripModal(en, destVal);
+        }
+      }
+
+      // Active trip status strip
+      let bar = sec.querySelector('[data-trip-status]');
+      if (!bar) {
+        bar = document.createElement('div');
+        bar.setAttribute('data-trip-status', '1');
+        bar.style.cssText = 'position:relative;text-align:center;font-size:12px;color:#FFE0A3';
+        if (btn) btn.parentElement.insertBefore(bar, btn);
+      }
+      if (trip.active && trip.contactPhone) {
+        const msg = en
+          ? ('I am fishing at ' + destVal + ', expected back at ' + trip.retTime + '.')
+          : ('أنا طالع أصطاد في ' + destVal + '، وهارجع الساعة ' + trip.retTime + '.');
+        bar.innerHTML = (en ? '🟢 Trip active · ' : '🟢 الرحلة شغالة · ') +
+          '<a href="sms:' + encodeURIComponent(trip.contactPhone) + '?&body=' + encodeURIComponent(msg) + '" style="color:#7CEEE0;font-weight:600">' + (en ? 'Send SMS now' : 'ابعت رسالة SMS دلوقتي') + '</a>';
+      } else {
+        bar.textContent = '';
+      }
+    });
+  }
+  function openTripModal(en, defDest) {
+    openModal(
+      '<div dir="' + (en ? 'ltr' : 'rtl') + '" style="width:100%;max-width:340px;border-radius:26px;padding:18px;background:rgba(8,36,60,.96);border:1px solid rgba(255,255,255,.28);color:#fff;display:flex;flex-direction:column;gap:10px">' +
+      '<div style="display:flex;justify-content:space-between;align-items:center"><b style="font-size:17px">' + (en ? 'Trip plan' : 'بيانات الرحلة') + '</b><button data-x="1" style="border:0;background:rgba(255,255,255,.15);color:#fff;width:30px;height:30px;border-radius:99px;font-size:18px">×</button></div>' +
+      '<input id="tr-dest" value="' + esc(defDest) + '" placeholder="' + (en ? 'Where are you going?' : 'رايح فين؟') + '" style="padding:10px 12px;border-radius:14px;border:1px solid rgba(255,255,255,.25);background:rgba(255,255,255,.08);color:#fff;font:14px Alexandria,sans-serif">' +
+      '<input id="tr-ret" type="time" value="' + esc(trip.retTime || '13:00') + '" style="padding:10px 12px;border-radius:14px;border:1px solid rgba(255,255,255,.25);background:rgba(255,255,255,.08);color:#fff;font:14px Alexandria,sans-serif">' +
+      '<input id="tr-name" value="' + esc(trip.contactName || '') + '" placeholder="' + (en ? 'Contact name' : 'اسم شخص تثق فيه') + '" style="padding:10px 12px;border-radius:14px;border:1px solid rgba(255,255,255,.25);background:rgba(255,255,255,.08);color:#fff;font:14px Alexandria,sans-serif">' +
+      '<input id="tr-phone" type="tel" value="' + esc(trip.contactPhone || '') + '" placeholder="' + (en ? 'Phone number' : 'رقم التليفون') + '" style="padding:10px 12px;border-radius:14px;border:1px solid rgba(255,255,255,.25);background:rgba(255,255,255,.08);color:#fff;font:14px Alexandria,sans-serif">' +
+      '<button id="tr-go" style="padding:12px;border:0;border-radius:999px;background:#E86A50;color:#fff;font:600 15px Alexandria,sans-serif;cursor:pointer">' + (en ? 'Start trip' : 'ابدأ الرحلة') + '</button></div>',
+      ev => {
+        if (!ev.target.closest('#tr-go')) return;
+        trip = {
+          dest: document.getElementById('tr-dest').value.trim(),
+          retTime: document.getElementById('tr-ret').value || '13:00',
+          contactName: document.getElementById('tr-name').value.trim(),
+          contactPhone: document.getElementById('tr-phone').value.trim(),
+          active: true,
+          startedAt: Date.now()
+        };
+        saveJSON(K.TRIP, trip);
+        closeModal();
+        renderTrip();
+        toast(en ? 'Trip started — stay safe!' : 'بدأت الرحلة — ربنا ييسرلك!');
+      }
+    );
+  }
+
+  /* ---------- 7. s-SOS (الطوارئ) real tel: & GPS SMS (UAE + Egypt) ---------- */
+  function initSOS() {
+    ['s-SOS', 's-SOSEN'].forEach(sid => {
+      const sec = document.getElementById(sid);
+      if (!sec) return;
+      const en = sid.endsWith('EN');
+      const uae = isLikelyUAE();
+      const cards = Array.from(sec.querySelectorAll('div')).filter(el => el.children.length === 0 && /الإسعاف|النجدة|Ambulance|Police/.test(el.textContent));
+      if (cards[0]) {
+        cards[0].textContent = uae ? (en ? 'UAE Ambulance 998' : 'الإسعاف (الإمارات) ٩٩٨') : (en ? 'Ambulance 123' : 'الإسعاف ١٢٣');
+        cards[0].parentElement.parentElement.style.cursor = 'pointer';
+        cards[0].parentElement.parentElement.onclick = () => { location.href = uae ? 'tel:998' : 'tel:123'; };
+      }
+      if (cards[1]) {
+        cards[1].textContent = uae ? (en ? 'UAE Police 999 / Coast Guard 996' : 'الشرطة ٩٩٩ / خفر السواحل ٩٩٦') : (en ? 'Police 122' : 'النجدة ١٢٢');
+        cards[1].parentElement.parentElement.style.cursor = 'pointer';
+        cards[1].parentElement.parentElement.onclick = () => { location.href = uae ? 'tel:999' : 'tel:122'; };
+      }
+      const sosBtn = sec.querySelector('button');
+      if (sosBtn) {
+        sosBtn.onclick = () => {
+          const l = getLoc();
+          const coords = l ? (l.lat.toFixed(5) + ',' + l.lon.toFixed(5)) : '';
+          const maps = coords ? ('https://maps.google.com/?q=' + coords) : '';
+          const smsBody = en
+            ? ('SOS! I need help at sea.' + (maps ? (' My location: ' + maps) : ''))
+            : ('استغاثة! محتاج مساعدة في البحر.' + (maps ? (' مكاني: ' + maps) : ''));
+          const phone = trip.contactPhone || '';
+          openModal(
+            '<div dir="' + (en ? 'ltr' : 'rtl') + '" style="width:100%;max-width:340px;border-radius:26px;padding:18px;background:rgba(48,12,18,.97);border:1px solid rgba(255,105,110,.7);color:#fff;display:flex;flex-direction:column;gap:10px;text-align:center">' +
+            '<b style="font-size:20px;color:#FFD0D2">' + (en ? 'Emergency SOS' : 'طوارئ SOS') + '</b>' +
+            '<a href="sms:' + encodeURIComponent(phone) + '?&body=' + encodeURIComponent(smsBody) + '" style="padding:12px;border-radius:999px;background:#E86A50;color:#fff;text-decoration:none;font:600 15px Alexandria,sans-serif">' + (en ? 'Send GPS SMS' : 'ابعت رسالة SMS بمكاني') + '</a>' +
+            '<a href="tel:' + (uae ? '999' : '122') + '" style="padding:12px;border-radius:999px;background:#D92D36;color:#fff;text-decoration:none;font:600 15px Alexandria,sans-serif">' + (uae ? (en ? 'Call Police 999' : 'اتصل بالشرطة ٩٩٩') : (en ? 'Call Police 122' : 'اتصل بالنجدة ١٢٢')) + '</a>' +
+            (uae ? '<a href="tel:996" style="padding:11px;border-radius:999px;background:rgba(255,255,255,.16);color:#fff;text-decoration:none;font:600 14px Alexandria,sans-serif">' + (en ? 'Call Coast Guard 996' : 'خفر السواحل ٩٩٦') + '</a>' : '') +
+            '<a href="tel:' + (uae ? '998' : '123') + '" style="padding:11px;border-radius:999px;background:rgba(255,255,255,.16);color:#fff;text-decoration:none;font:600 14px Alexandria,sans-serif">' + (uae ? (en ? 'Call Ambulance 998' : 'الإسعاف ٩٩٨') : (en ? 'Call Ambulance 123' : 'الإسعاف ١٢٣')) + '</a>' +
+            '<button data-x="1" style="padding:10px;border:0;border-radius:999px;background:rgba(255,255,255,.1);color:#fff;font:14px Alexandria,sans-serif">' + (en ? 'Cancel' : 'إلغاء') + '</button></div>'
+          );
+        };
+      }
+    });
+  }
+
+  /* ---------- 8. s-Community honest local note ---------- */
+  function initCommunity() {
+    ['s-Community', 's-CommunityEN'].forEach(sid => {
+      const sec = document.getElementById(sid);
+      if (!sec) return;
+      const en = sid.endsWith('EN');
+      const box = Array.from(sec.querySelectorAll('div')).find(el => el.children.length === 0 && /اكتب رسالة|Write a message/.test(el.textContent));
+      if (box) {
+        box.style.cursor = 'pointer';
+        box.onclick = () => toast(en ? 'Community chat needs a backend server (coming later)' : 'المجتمع المباشر محتاج سيرفر مشترك (لسه نسخة تجريبية)');
+      }
+      const mic = sec.querySelector('button');
+      if (mic) {
+        mic.onclick = () => toast(en ? 'Voice chat needs a backend server' : 'الرسايل الصوتية المباشرة محتاجة سيرفر');
+      }
+    });
+  }
+
+  // Re-run interactive sync whenever screen changes
+  const _prevShow = window.show;
+  if (typeof _prevShow === 'function') {
+    window.show = function (n) {
+      _prevShow(n);
+      applySpotGear();
+      initSpotButtons();
+      renderAlerts();
+      renderLog();
+      renderMap();
+      renderTrip();
+      initSOS();
+    };
+  }
+
+  applySpotGear();
+  initSpotButtons();
+  renderAlerts();
+  renderLog();
+  renderMap();
+  renderTrip();
+  initSOS();
+  initCommunity();
 })();
 
 </script>
